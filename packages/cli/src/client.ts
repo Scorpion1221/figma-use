@@ -84,7 +84,8 @@ async function buildRpcBundle(): Promise<{ code: string; hash: string }> {
 
 const FIGMA_API_BOOTSTRAP = `
 (function() {
-  if (typeof figma !== 'undefined' && typeof figma.createFrame === 'function') return 'already available';
+  if (window.__figma_use_api && typeof window.__figma_use_api.createFrame === 'function') return 'already available';
+  if (typeof figma !== 'undefined' && typeof figma.createFrame === 'function') { window.__figma_use_api = figma; return 'already available'; }
 
   if (!window.__webpackRequire__) {
     window.webpackChunk_figma_web_bundler.push([
@@ -114,7 +115,8 @@ const FIGMA_API_BOOTSTRAP = `
     sceneGraph: null
   });
 
-  window.figma = vm.scope.figma;
+  window.__figma_use_api = vm.scope.figma;
+  try { window.figma = vm.scope.figma; } catch(e) {}
   return 'bootstrapped';
 })()
 `
@@ -122,7 +124,7 @@ const FIGMA_API_BOOTSTRAP = `
 async function ensureFigmaApi(): Promise<void> {
   if (figmaApiBootstrapped) {
     // Verify it's still there (page may have reloaded)
-    const check = await cdpEval<boolean>('typeof figma !== "undefined" && typeof figma.createFrame === "function"')
+    const check = await cdpEval<boolean>('!!(window.__figma_use_api && typeof window.__figma_use_api.createFrame === "function")')
     if (check) return
   }
 
@@ -145,8 +147,9 @@ async function ensureRpcInjected(): Promise<void> {
     if (remoteHash === hash) return
   }
 
-  // Inject fresh RPC
-  await cdpEval(code)
+  // Inject fresh RPC, wrapping in a scope where `figma` resolves to our bootstrapped API
+  const wrappedCode = `(function(figma) {\n${code}\n})(window.__figma_use_api || window.figma)`
+  await cdpEval(wrappedCode)
   await cdpEval(`window.__figmaRpcHash = ${JSON.stringify(hash)}`)
 
   const ready = await cdpEval<boolean>('typeof window.__figmaRpc === "function"')
@@ -205,7 +208,7 @@ export async function getStatus(): Promise<{
 }> {
   try {
     await ensureRpcInjected()
-    const fileName = await cdpEval<string>('figma.root.name')
+    const fileName = await cdpEval<string>('(window.__figma_use_api || figma).root.name')
     return { connected: true, fileName }
   } catch {
     return { connected: false }
@@ -220,7 +223,7 @@ export function handleError(error: unknown): never {
 
 export async function getParentGUID(): Promise<{ sessionID: number; localID: number }> {
   await ensureRpcInjected()
-  const id = await cdpEval<string>('figma.currentPage.id')
+  const id = await cdpEval<string>('(window.__figma_use_api || figma).currentPage.id')
   const parts = id.split(':').map(Number)
   return { sessionID: parts[0] ?? 0, localID: parts[1] ?? 0 }
 }
